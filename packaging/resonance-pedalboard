@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+appdir=$(CDPATH= cd -- "$(dirname -- "$0")/../lib/resonance-pedalboard" && pwd)
+export PIPEWIRE_LATENCY="${PIPEWIRE_LATENCY:-128/48000}"
+exec /usr/bin/pw-jack "$appdir/resonance" "$@"

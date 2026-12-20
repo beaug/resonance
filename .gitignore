@@ -1,0 +1,21 @@
+/build/
+/dist/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+/.aws/
+/.codex/
+/.agents/
+*.pem
+*.key
+
+# Imported captures, local audio and runtime files
+/pedals/
+*.[nN][aA][mM]
+*.wav
+*.flac
+*.log
+__pycache__/
+*.pyc

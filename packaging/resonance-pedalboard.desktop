@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Resonance
+GenericName=Guitar Pedalboard
+Comment=Play guitar through virtual pedals and amplifiers
+Exec=resonance-pedalboard
+Icon=resonance-pedalboard
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=Guitar;Pedals;Amplifier;Tuner;MIDI;NAM;PipeWire;
+StartupWMClass=resonance
