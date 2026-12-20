@@ -1394,6 +1394,8 @@ int main(int argc,char **argv) {
     qputenv("XDG_CONFIG_HOME",settings.path().toUtf8());
     qputenv("XDG_DATA_HOME",settings.path().toUtf8());
     qputenv("XDG_CACHE_HOME",settings.path().toUtf8());
+    // Keep pw-dump from applying real desktop labels to simulated JACK ports.
+    qputenv("PIPEWIRE_REMOTE",settings.filePath("test-pipewire").toUtf8());
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc,argv);
     CHECK(QDir().mkpath(Storage::captures()));
