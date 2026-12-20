@@ -27,6 +27,7 @@ endif()
 # and diagnostics never enter the package.
 qt_add_resources(resonance icon PREFIX "/" BASE packaging FILES packaging/resonance-pedalboard.svg)
 install(TARGETS resonance RUNTIME DESTINATION lib/resonance-pedalboard)
+install(FILES LICENSE DESTINATION share/doc/resonance-pedalboard RENAME copyright)
 install(FILES check-scarlett.py DESTINATION lib/resonance-pedalboard)
 install(PROGRAMS packaging/resonance-pedalboard DESTINATION bin)
 install(FILES packaging/resonance-pedalboard.desktop DESTINATION share/applications)

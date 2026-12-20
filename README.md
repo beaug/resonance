@@ -191,11 +191,15 @@ If ports are missing, inspect `pw-link -o` for sources and `pw-link -i` for dest
 
 Resonance uses PipeWire device descriptions from `pw-dump` when available and groups physical JACK ports by client as a fallback. Monitor ports are hidden. Enable **Show apps** to include other JACK clients, grouped by application. For an unsupported Neural Amp Modeler architecture, start a separate JACK-compatible NAM host, load the model there, choose the host as Resonance's output device, and route the host's output to the Scarlett. Check the host has no parallel direct guitar connection.
 
+## Licence
+
+Copyright © 2026 [beaug](https://github.com/beaug). Resonance is available under the [MIT Licence](LICENSE). Keep the copyright and permission notices with copies or substantial portions of the software. Third-party NAM captures retain their own licence terms.
+
 ## Contributing
 
 Bug reports and pull requests are welcome. For an audio issue, include your OS, interface model, selected input and output, sample rate, buffer size and steps to reproduce. Remove personal information from logs before sharing them.
 
-For a code change, explain what players will notice and run the tests below. Mention any physical audio or MIDI devices you used for additional checks. Keep credentials, local recordings and downloaded NAM captures out of commits. Third-party captures retain their own licence terms.
+For a code change, explain what players will notice and run the tests below. Mention any physical audio or MIDI devices you used for additional checks. Keep credentials, local recordings and downloaded NAM captures out of commits.
 
 ## Build and test
 
