@@ -1,0 +1,29 @@
+# Build from the local source archive prepared by build-linux.sh.
+pkgname=resonance-pedalboard
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Low-latency virtual guitar pedalboard and amp modeller'
+arch=('x86_64')
+url='https://github.com/beaug/resonance'
+license=('MIT')
+depends=('qt6-base' 'qt6-svg' 'qt6-wayland' 'libsndfile' 'pipewire-jack'
+         'pipewire-audio' 'alsa-utils' 'python' 'ca-certificates')
+optdepends=('pipewire-pulse: expose the OBS send to PulseAudio clients')
+makedepends=('cmake' 'pkgconf')
+options=('!debug' '!lto')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('@CHECKSUM@')
+
+build() {
+    cmake -S "$srcdir/source" -B build -DCMAKE_INSTALL_PREFIX=/usr \
+        -DRESONANCE_DEBIAN_COPYRIGHT=OFF -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+    cmake --build build --parallel "${JOBS:-4}"
+}
+
+check() {
+    ctest --test-dir build --output-on-failure --timeout 90
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+}

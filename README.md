@@ -1,6 +1,6 @@
 # Resonance
 
-Resonance is a virtual guitar pedalboard for Pop!_OS. Connect an audio interface, arrange your pedals, choose an amp and save the board for your next song. Switch effects with a MIDI foot controller and send the processed sound to OBS.
+Resonance is a virtual guitar pedalboard for Linux. Connect an audio interface, arrange your pedals, choose an amp and save the board for your next song. Switch effects with a MIDI foot controller and send the processed sound to OBS.
 
 - Combine distortion, delay, flanger, phaser and supported Neural Amp Modeler (NAM) captures.
 - Tune silently or listen to the clean guitar while tuning.
@@ -8,24 +8,47 @@ Resonance is a virtual guitar pedalboard for Pop!_OS. Connect an audio interface
 
 ![A saved four-pedal song board running with simulated audio](board-preview.png)
 
-## Install on Pop!_OS 24.04
+## Install on Linux
 
-If you have the installer, follow the steps below. A source checkout excludes generated installers. See [Building from source](#building-from-source) to create one in `dist/`.
+Choose the installer for your distribution from [GitHub Releases](https://github.com/beaug/resonance/releases). The packages target 64-bit Intel and AMD computers with PipeWire. Source archives are for building the app yourself.
 
-1. Double-click **resonance-pedalboard_0.1.1_amd64.deb**. If asked, choose **COSMIC Store**.
-2. Click **Install** and authenticate if prompted.
-3. Turn your monitoring volume down, open **Resonance** from Applications and choose your audio devices. Playback starts automatically.
+| System | Package to choose | Installation |
+| --- | --- | --- |
+| Pop!_OS 24.04 or Ubuntu 24.04 | `*-ubuntu24.04.deb` | Open with COSMIC Store or your software installer. |
+| Debian 13 | `*-debian13.deb` | Open with your package installer. |
+| Fedora 45 | `*.fc45.x86_64.rpm` | Open with Software or use DNF. |
+| Arch Linux | `*.pkg.tar.zst` | Open with a graphical pacman frontend or use pacman. Keep the archive intact. |
+
+If your desktop has no local package installer, open a terminal in the download folder and use the command for your distribution. Keep just one matching download there.
+
+```sh
+# Pop!_OS or Ubuntu 24.04
+sudo apt install ./resonance-pedalboard_*-ubuntu24.04.deb
+# Debian 13
+sudo apt install ./resonance-pedalboard_*-debian13.deb
+# Fedora 45
+sudo dnf install ./resonance-pedalboard-*.fc45.x86_64.rpm
+# Arch Linux
+sudo pacman -U ./resonance-pedalboard-*-x86_64.pkg.tar.zst
+```
+
+On Arch, the package uses `pipewire-jack`. If your system uses a standalone JACK server, review any proposed audio stack changes before accepting. See [Building from source](#building-from-source) for native JACK.
+
+Turn your monitoring volume down, open **Resonance** from Applications and choose your audio devices. Playback starts automatically.
 
 For a Scarlett 2i2 4th Gen that needs the direct guitar route, click **Set up Guitar 1** beside **Find input** and confirm. The button also appears after an all-silent input check. Look for **Guitar 1** under **Channel** once the hardware confirms the route. To switch it off, use **••• → Scarlett 2i2 Gen 4 direct input**. This optional setting remembers your choice and routes front input 1 to USB channel 3 while Resonance is open. It affects other apps using that channel. Turning it off or closing Resonance normally restores the previous route. See the Scarlett notes below.
 
 If you used the prototype, your settings and saved boards are shared with the installed app. Choose **••• → Import NAM folder…**, select the old project's **pedals** folder and reselect your board. Existing captures are kept. The installer contains the three built-in amp voices and the pedal effects. Downloaded and personal captures stay out of the installer.
 
-Updates can be installed by opening a newer package. To uninstall, find **Resonance** in COSMIC Store and choose **Uninstall**. Your boards and library remain in your home folder.
+Install a newer package for your distribution to update. To uninstall, remove `resonance-pedalboard` with your system package manager. Your boards and library remain in your home folder.
 
 ## Building from source
 
-To make a new installer, run `sh package.sh` from the project folder on Pop!_OS 24.04 with the development dependencies below and `dpkg-dev` installed. CPack writes the installer to `dist/`. The installed app runs the compiled binary directly and requires no build tools.
+To build and test a package from a Git checkout on an x86-64 Linux machine with Docker, run `bash packaging/build-in-docker.sh arch`. Replace `arch` with `fedora`, `debian` or `ubuntu` for the other targets. The script exports the current commit, builds as an unprivileged user, runs the tests and installs the package in a second container for a headless launch check. Successful packages appear in `dist/`. The manual **Build Linux installers** GitHub Actions workflow runs all four jobs and keeps their outputs as downloadable artifacts.
 
+### Local Pop!_OS or Ubuntu build
+
+To make a new installer, run `sh package.sh` from the project folder on Pop!_OS 24.04 with the development dependencies below and `dpkg-dev` and `file` installed. CPack writes the installer to `dist/`. The installed app runs the compiled binary directly and requires no build tools.
 
 From the project directory, run `sh run.sh`. It builds the app in `build/` and starts it with `pw-jack`. Run it as your regular desktop user. For a fresh system with PipeWire already running, install missing dependencies with
 
@@ -167,7 +190,7 @@ Select the Scarlett under **Input device** and click **Find input**. Playback an
 
 Resonance selects a channel only if it rises clearly above the quiet level for several intervals and its peak is more than twice as high as every other channel's. If the result is ambiguous, the selection stays unchanged. Close the dialog to resume automatically. Cancelling keeps the previous selection. The check writes port names, meter readings and a summary to `~/.cache/Resonance/input-check.txt`. It saves no audio. A new check replaces the previous report.
 
-- If all inputs stay silent on the Scarlett 2i2 4th Gen, use **Set up Guitar 1** for front input 1. If the button is unavailable or the route is already active, check the selected capture device and input mute in Pop!_OS Sound settings. Try the interface's Pro Audio profile if available, then refresh.
+- If all inputs stay silent on the Scarlett 2i2 4th Gen, use **Set up Guitar 1** for front input 1. If the button is unavailable or the route is already active, check the selected capture device and input mute in your desktop sound settings. Try the interface's Pro Audio profile if available, then refresh.
 - If several channels track the guitar together, stop other audio sources and repeat the check. A mixed source can hide which physical jack is in use.
 - If both **INPUT** and **OUTPUT** move during normal playback but you hear nothing, check the output device, its mute and volume, and the headphone or monitor connection. The meters show software levels before hardware playback.
 
