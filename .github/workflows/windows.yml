@@ -1,0 +1,63 @@
+name: Build Windows app
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-libsndfile
+      - name: Select the UCRT64 toolchain
+        shell: msys2 {0}
+        run: |
+          cygpath -w /ucrt64/bin >> "$GITHUB_PATH"
+          echo "CMAKE_PREFIX_PATH=$(cygpath -w /ucrt64)" >> "$GITHUB_ENV"
+      - name: Build, package and check the extracted EXE
+        run: python packaging/build-windows.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/Resonance-Windows-x64.zip
+          archive: false
+          if-no-files-found: error
+
+  release:
+    if: >-
+      github.event_name == 'release' && !github.event.release.immutable &&
+      !contains(github.event.release.assets.*.name, 'Resonance-Windows-x64.zip')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Resonance-Windows-x64.zip
+          skip-decompress: true
+      - name: Attach Windows ZIP to the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" Resonance-Windows-x64.zip --repo "$GITHUB_REPOSITORY"

@@ -10,6 +10,9 @@ int main(int argc,char **argv) {
     app.setApplicationDisplayName("Resonance");
     app.setDesktopFileName("resonance-pedalboard");
     app.setWindowIcon(QIcon(":/resonance-pedalboard.svg"));
+    // Check the packaged Qt platform and SVG plugins without opening audio devices.
+    if(app.arguments().contains("--check-install"))
+        return app.windowIcon().pixmap(32,32).isNull() ? 1 : 0;
     // A source build can migrate its old project-local library on first run.
     // Installed builds can use the folder picker without knowing the source path.
     QDir project(app.applicationDirPath()+"/..");
