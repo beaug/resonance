@@ -1,6 +1,32 @@
 #include "probe.h"
+#ifdef _WIN32
+#include "audio_win.h"
+#endif
 #include <algorithm>
 #include <cmath>
+
+#ifdef _WIN32
+
+InputProbe::~InputProbe() = default;
+
+QString InputProbe::start(const QStringList &sources) {
+    winProbe=std::make_unique<WinInputProbe>();
+    return winProbe->start(sources,configuredWinAudioMode(),configuredWasapiExclusive());
+}
+
+float InputProbe::takePeak(int index) {
+    return winProbe?winProbe->takePeak(index):0.f;
+}
+
+bool InputProbe::disconnected() const {
+    return winProbe && winProbe->disconnected();
+}
+
+unsigned InputProbe::callbacks() const {
+    return winProbe?winProbe->callbacks():0u;
+}
+
+#else
 
 InputProbe::~InputProbe() {
     if(client) jack_client_close(client);
@@ -28,6 +54,18 @@ QString InputProbe::start(const QStringList &sources) {
     return {};
 }
 
+float InputProbe::takePeak(int index) {
+    return meters[index].peak.exchange(0);
+}
+
+bool InputProbe::disconnected() const {
+    return lost;
+}
+
+unsigned InputProbe::callbacks() const {
+    return blocks;
+}
+
 int InputProbe::process(Frames n) {
     for(int i=0;i<count;++i) {
         auto &m=meters[i];
@@ -40,6 +78,8 @@ int InputProbe::process(Frames n) {
     ++blocks;
     return 0;
 }
+
+#endif // _WIN32
 
 void Reading::add(float peak,bool play) {
     if(!play) quiet=std::max(quiet,peak);

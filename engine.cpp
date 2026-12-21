@@ -1,7 +1,11 @@
 #include "engine.h"
+#ifdef _WIN32
+#include "audio_win.h"
+#endif
 #include <sndfile.hh>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <QFile>
 
 static_assert(std::atomic<float>::is_always_lock_free && std::atomic<int>::is_always_lock_free);
@@ -180,10 +184,208 @@ float Pedal::process(float x) {
     return std::lerp(x,distorted,wet);
 }
 
+namespace {
+// Cross-platform libsndfile virtual I/O backed by QFile so Unicode paths work
+// reliably on Windows as well as Linux.
+sf_count_t qfileLen(void *data) { return static_cast<QFile*>(data)->size(); }
+sf_count_t qfileSeek(sf_count_t offset, int whence, void *data) {
+    auto *f = static_cast<QFile*>(data);
+    qint64 pos = offset;
+    if (whence == SEEK_CUR) pos += f->pos();
+    else if (whence == SEEK_END) pos += f->size();
+    if (pos < 0 || pos > f->size()) return -1;
+    return f->seek(pos) ? f->pos() : -1;
+}
+sf_count_t qfileRead(void *ptr, sf_count_t count, void *data) {
+    return static_cast<QFile*>(data)->read(static_cast<char*>(ptr), count);
+}
+sf_count_t qfileWrite(const void*, sf_count_t, void*) { return 0; }
+sf_count_t qfileTell(void *data) { return static_cast<QFile*>(data)->pos(); }
+}
+
+QString Engine::readLoop(QString path) {
+    QFile qf(path);
+    if (!qf.open(QIODevice::ReadOnly))
+        return "Choose a mono or stereo audio clip up to 60 seconds.";
+    SF_VIRTUAL_IO vio{&qfileLen, &qfileSeek, &qfileRead, &qfileWrite, &qfileTell};
+    SndfileHandle f(vio, &qf, SFM_READ);
+    if(!f || f.frames()<=0 || f.channels()<1 || f.channels()>2 ||
+       f.frames()>sf_count_t(f.samplerate())*60)
+        return "Choose a mono or stereo audio clip up to 60 seconds.";
+    if(Frames(f.samplerate())!=rate)
+        return QString("Loop must match the server rate of %1 Hz.").arg(rate.load());
+    loopRate=rate;
+    loop.resize(f.frames()*f.channels());
+    if(f.readf(loop.data(),f.frames())!=f.frames()) return "Could not read the complete audio file.";
+    if(f.channels()==2) {
+        for(size_t i=0;i<loop.size()/2;++i) loop[i]=(loop[2*i]+loop[2*i+1])*0.5f;
+        loop.resize(f.frames());
+    }
+    cursor=0;
+    return {};
+}
+
+void Engine::renderBlock(const float *in,float *l,float *r,
+                         float *recordL,float *recordR,
+                         const Event *events,uint32_t count,Frames n) {
+    auto rack=published.load();
+    if(observed.load()!=rack) {
+        observed.store(rack);
+        transitionFrom=lastOutput;
+        transition=0;
+    }
+    const bool tune=tuning.load(std::memory_order_relaxed);
+    const bool monitor=tune && hearGuitar.load(std::memory_order_relaxed);
+    if(tune && in) tuner.push(in,n);
+    const uint32_t eventCount=tune?0u:count;
+    uint32_t index=0;
+    const bool silence=muted.load(std::memory_order_relaxed);
+    const bool send=sending.load(std::memory_order_relaxed) && !tune;
+    float ip=0,op=0,rp=0;
+    Frames hz=rate;
+    if(hz==0) hz=48000;
+    const float fadeStep=1.f/(.005f*hz);
+    for(auto &u:*rack) u->prepare(hz,tune);
+    inputGain.prepare(hz);
+    outputGain.prepare(hz);
+    obsGain.prepare(hz);
+    for(Frames i=0;i<n;++i) {
+        while(index<eventCount && events[index].time<=i) {
+            const Event &event=events[index++];
+            // A learn press only binds the selected switch.
+            Footswitch *learn=nullptr;
+            for(auto &u:*rack) if(u->bypass().mapping==Footswitch::Learn) {
+                learn=&u->bypass();
+                break;
+            }
+            if(learn) learn->midi(event);
+            else for(auto &u:*rack) u->bypass().midi(event);
+        }
+        float x=in?in[i]:0.f;
+        if(!loop.empty()) {
+            x=loopRate==hz ? loop[cursor] : 0;
+            if(++cursor==loop.size()) cursor=0;
+        }
+        if(!std::isfinite(x)) x=0;
+        x*=inputGain.next();
+        playback=std::clamp(playback+(tune?-fadeStep:fadeStep),0.f,1.f);
+        // Let the effect state settle on silence while the tuner sees raw input.
+        const float dry=std::clamp(x,-1.f,1.f);
+        float y=tune?0.f:dry;
+        for(auto &u:*rack) y=u->process(y);
+        y*=playback;
+        if(transition<1) {
+            transition=std::min(1.f,transition+fadeStep);
+            y=std::lerp(transitionFrom,y,transition);
+        }
+        lastOutput=y;
+        // Advance the master fader once per sample for both destinations.
+        audible=std::clamp(audible+(silence?-fadeStep:fadeStep),0.f,1.f);
+        const float master=outputGain.next()*audible;
+        y*=master;
+        float recorded=obsGain.next()*(send?std::clamp(y,-1.f,1.f):0.f);
+        rp=std::max(rp,std::abs(recorded));
+        recorded=std::clamp(recorded,-1.f,1.f);
+        if(recordL) recordL[i]=recorded;
+        if(recordR) recordR[i]=recorded;
+        // Mix the clean tuner signal into listening outputs only, after the OBS tap.
+        cleanMix=std::clamp(cleanMix+(monitor?fadeStep:-fadeStep),0.f,1.f);
+        y+=dry*cleanMix*master;
+        const float outSample=std::clamp(y,-1.f,1.f);
+        if(l) l[i]=outSample;
+        if(r) r[i]=outSample;
+        ip=std::max(ip,std::abs(x)); op=std::max(op,std::abs(y));
+    }
+    if(ip>inPeak.load()) inPeak=ip;
+    if(op>outPeak.load()) outPeak=op;
+    if(rp>obsPeak.load()) obsPeak=rp;
+}
+
+#ifdef _WIN32
+
+Engine::Engine():winBackend(std::make_unique<WinAudioBackend>(*this)) {}
+
+Engine::~Engine() {
+    stop();
+}
+
+bool Engine::running() const { return winBackend && winBackend->running() && !lost; }
+Frames Engine::bufferSize() const { return winBackend && !lost ? winBackend->bufferSize() : 0; }
+QString Engine::open() { return winBackend->open(); }
+QStringList Engine::ports(const char *type,unsigned direction) { return winBackend->ports(type,direction); }
+bool Engine::linked(const QString &source,const QString &left,const QString &right,const QString &midi) const {
+    return running() && winBackend->linked(source,left,right,midi);
+}
+bool Engine::connectPlayback(const QString &left,const QString &right) {
+    return running() && winBackend->connectPlayback(left,right);
+}
+bool Engine::routeObs(const QString &feed) {
+    if(!running() || feed.isEmpty()) return false;
+    bool ready=winBackend->routeObs(feed);
+    sending=ready;
+    return ready;
+}
+void Engine::stopObs() {
+    muteObs();
+    if(winBackend) winBackend->stopObs();
+}
+QString Engine::start(QString source,QString left,QString right,QString midi,QString file,bool tuneOnly) {
+    stop();
+    if((source.isEmpty() && file.isEmpty()) || (!tuneOnly && left.isEmpty()))
+        return "Select a source and an output port.";
+    if(!tuneOnly && left==right)
+        return "Choose different output ports or set the right output to Off.";
+    loop.clear();
+    if(!file.isEmpty()) {
+        // Ensure rate is initialized from a first probe if needed.
+        if(rate==0) rate=48000;
+        auto error=readLoop(file);
+        if(!error.isEmpty()) return error;
+    }
+    observed=owner.get();
+    lastOutput=0;
+    transition=1;
+    inputGain.reset();
+    outputGain.reset();
+    obsGain.reset();
+    tuning=tuneOnly;
+    playback=tuneOnly?0.f:1.f;
+    cleanMix=0;
+    audible=muted?0.f:1.f;
+    lost=false;
+    QString err=winBackend->start(source,left,right,midi,!file.isEmpty(),tuneOnly);
+    if(!err.isEmpty()) { tuning=false; return err; }
+    int required=requiredRate(chain());
+    if(!tuneOnly && required && Frames(required)!=rate) {
+        stop();
+        return QString("This NAM needs %1 Hz. Change the audio sample rate or choose another pedal.").arg(required);
+    }
+    // Reset once, before any driver callback can use the effect buffers.
+    for(auto &u:chain()) u->reset(rate.load());
+    winBackend->enableRender();
+    return {};
+}
+void Engine::stop() {
+    if(winBackend) winBackend->stop();
+    retired.clear();
+    tuning=false;
+    hearGuitar=false;
+    tuner.clear();
+    inPeak=0; outPeak=0;
+    sending=false;
+    obsPeak=0;
+}
+
+#else // !_WIN32
+
+Engine::Engine() = default;
+
 Engine::~Engine() {
     stop();
     if(client) jack_client_close(client);
 }
+bool Engine::running() const { return active && !lost; }
+Frames Engine::bufferSize() const { return client && !lost ? jack_get_buffer_size(client) : 0; }
 QString Engine::open() {
     if(client && !lost) return {};
     if(client) { jack_client_close(client); client=nullptr; active=false; }
@@ -248,23 +450,6 @@ bool Engine::routeObs(const QString &feed) {
     bool ready=link(obsL,obsDestinationL) && link(obsR,obsDestinationR);
     sending=ready;
     return ready;
-}
-QString Engine::readLoop(QString path) {
-    SndfileHandle f(QFile::encodeName(path).constData());
-    if(!f || f.frames()<=0 || f.channels()<1 || f.channels()>2 ||
-       f.frames()>sf_count_t(f.samplerate())*60)
-        return "Choose a mono or stereo audio clip up to 60 seconds.";
-    if(Frames(f.samplerate())!=rate)
-        return QString("Loop must match the server rate of %1 Hz.").arg(rate.load());
-    loopRate=rate;
-    loop.resize(f.frames()*f.channels());
-    if(f.readf(loop.data(),f.frames())!=f.frames()) return "Could not read the complete audio file.";
-    if(f.channels()==2) {
-        for(size_t i=0;i<loop.size()/2;++i) loop[i]=(loop[2*i]+loop[2*i+1])*0.5f;
-        loop.resize(f.frames());
-    }
-    cursor=0;
-    return {};
 }
 bool Engine::linked(const QString &source,const QString &left,const QString &right,const QString &midi) const {
     auto connected=[](Port *port,const QString &name) {
@@ -339,75 +524,21 @@ int Engine::render(Frames n) {
     auto recordL=obsL?static_cast<float*>(jack_port_get_buffer(obsL,n)):nullptr;
     auto recordR=obsR?static_cast<float*>(jack_port_get_buffer(obsR,n)):nullptr;
     void *events=jack_port_get_buffer(control,n);
-    auto rack=published.load();
-    if(observed.load()!=rack) {
-        observed.store(rack);
-        transitionFrom=lastOutput;
-        transition=0;
-    }
     const bool tune=tuning.load(std::memory_order_relaxed);
-    const bool monitor=tune && hearGuitar.load(std::memory_order_relaxed);
-    if(tune) tuner.push(in,n);
     auto count=tune?0u:jack_midi_get_event_count(events);
-    uint32_t index=0;
-    Event event{};
-    bool pending=count && !jack_midi_event_get(&event,events,index);
-    const bool silence=muted.load(std::memory_order_relaxed);
-    const bool send=sending.load(std::memory_order_relaxed) && !tune;
-    float ip=0,op=0,rp=0;
-    Frames hz=rate;
-    const float fadeStep=1.f/(.005f*hz);
-    for(auto &u:*rack) u->prepare(hz,tune);
-    inputGain.prepare(hz);
-    outputGain.prepare(hz);
-    obsGain.prepare(hz);
-    for(Frames i=0;i<n;++i) {
-        while(pending && event.time<=i) {
-            // A learn press only binds the selected switch.
-            Footswitch *learn=nullptr;
-            for(auto &u:*rack) if(u->bypass().mapping==Footswitch::Learn) {
-                learn=&u->bypass();
-                break;
-            }
-            if(learn) learn->midi(event);
-            else for(auto &u:*rack) u->bypass().midi(event);
-            pending=++index<count && !jack_midi_event_get(&event,events,index);
-        }
-        float x=in[i];
-        if(!loop.empty()) {
-            x=loopRate==hz ? loop[cursor] : 0;
-            if(++cursor==loop.size()) cursor=0;
-        }
-        if(!std::isfinite(x)) x=0;
-        x*=inputGain.next();
-        playback=std::clamp(playback+(tune?-fadeStep:fadeStep),0.f,1.f);
-        // Let the effect state settle on silence while the tuner sees raw input.
-        const float dry=std::clamp(x,-1.f,1.f);
-        float y=tune?0.f:dry;
-        for(auto &u:*rack) y=u->process(y);
-        y*=playback;
-        if(transition<1) {
-            transition=std::min(1.f,transition+fadeStep);
-            y=std::lerp(transitionFrom,y,transition);
-        }
-        lastOutput=y;
-        // Advance the master fader once per sample for both destinations.
-        audible=std::clamp(audible+(silence?-fadeStep:fadeStep),0.f,1.f);
-        const float master=outputGain.next()*audible;
-        y*=master;
-        float recorded=obsGain.next()*(send?std::clamp(y,-1.f,1.f):0.f);
-        rp=std::max(rp,std::abs(recorded));
-        recorded=std::clamp(recorded,-1.f,1.f);
-        if(recordL) recordL[i]=recorded;
-        if(recordR) recordR[i]=recorded;
-        // Mix the clean tuner signal into listening outputs only, after the OBS tap.
-        cleanMix=std::clamp(cleanMix+(monitor?fadeStep:-fadeStep),0.f,1.f);
-        y+=dry*cleanMix*master;
-        l[i]=r[i]=std::clamp(y,-1.f,1.f);
-        ip=std::max(ip,std::abs(x)); op=std::max(op,std::abs(y));
+    Event stackEvents[64];
+    std::vector<Event> heapEvents;
+    Event *eventList=stackEvents;
+    uint32_t collected=0;
+    if(count>64) {
+        heapEvents.resize(count);
+        eventList=heapEvents.data();
     }
-    if(ip>inPeak.load()) inPeak=ip;
-    if(op>outPeak.load()) outPeak=op;
-    if(rp>obsPeak.load()) obsPeak=rp;
+    for(uint32_t i=0;i<count;++i) {
+        if(!jack_midi_event_get(&eventList[collected],events,i)) ++collected;
+    }
+    renderBlock(in,l,r,recordL,recordR,eventList,collected,n);
     return 0;
 }
+
+#endif // _WIN32

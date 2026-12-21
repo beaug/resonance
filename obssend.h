@@ -4,6 +4,7 @@
 #include <QWidget>
 
 class Engine;
+class QComboBox;
 class QLabel;
 class QProgressBar;
 class QPushButton;
@@ -23,6 +24,10 @@ private:
     QLabel *status;
     QSlider *level;
     QProgressBar *meter;
+#ifdef _WIN32
+    QComboBox *deviceBox=nullptr;
+    void populateWinDevices();
+#endif
     int attempts=0;
     void setSending(bool on);
     void stopBridge();

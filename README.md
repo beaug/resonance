@@ -1,10 +1,10 @@
 # Resonance
 
-Resonance is a virtual guitar pedalboard for Linux. Connect an audio interface, arrange your pedals, choose an amp and save the board for your next song. Switch effects with a MIDI foot controller and send the processed sound to OBS.
+Resonance is a virtual guitar pedalboard for Linux and Windows. Connect an audio interface, arrange your pedals, choose an amp and save the board for your next song. Switch effects with a MIDI foot controller and send the processed sound to OBS.
 
 - Combine distortion, delay, flanger, phaser and supported Neural Amp Modeler (NAM) captures.
 - Tune silently or listen to the clean guitar while tuning.
-- Route low-latency audio through PipeWire with JACK. The desktop app uses C++20 and Qt 6 Widgets.
+- Route low-latency audio through PipeWire/JACK on Linux, or **WASAPI** (Shared w/ `IAudioClient3` low-latency or Exclusive) and **ASIO** on Windows. The desktop app uses C++20 and Qt 6 Widgets.
 
 ![A saved four-pedal song board running with simulated audio](board-preview.png)
 
@@ -58,7 +58,41 @@ sudo apt install build-essential cmake pkg-config qt6-base-dev libsndfile1-dev p
 
 For a native JACK session, build with CMake as shown below and launch `./build/resonance` directly.
 
+## Build and run on Windows (WASAPI & ASIO)
+
+Windows builds support **WASAPI** (Shared mode using `IAudioClient3` low-latency periods when supported, plus optional Exclusive mode), **ASIO** (loaded directly from installed COM drivers under `HKLM\SOFTWARE\ASIO` — no Steinberg SDK download required), **WinMM MIDI** footswitches, and a secondary loopback output for OBS (e.g. VB-Cable or VoiceMeeter).
+
+### Prerequisites
+
+- Visual Studio 2022 (or Build Tools) with the C++ desktop workload
+- CMake 3.20+
+- Qt 6 (`Widgets`, `Network`) and `libsndfile` (via [vcpkg](https://github.com/microsoft/vcpkg) using the included [vcpkg.json](vcpkg.json), or separate installs)
+
+### Build with vcpkg + MSVC
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+  -DCMAKE_TOOLCHAIN_FILE=C:/path/to/vcpkg/scripts/buildsystems/vcpkg.cmake
+cmake --build build --config Release
+.\build\Release\resonance.exe
+```
+
+If you have Qt 6 installed separately (e.g. via the Qt Online Installer), pass `-DCMAKE_PREFIX_PATH=C:/Qt/6.x.x/msvc2022_64`. To compile against an official Steinberg ASIO SDK instead of the built-in ABI definitions, pass `-DASIO_SDK_DIR=C:/path/to/asiosdk`.
+
+### Windows audio & OBS notes
+
+- **Audio backend selector**: Use the **AUDIO** dropdown to switch between **WASAPI (Shared)**, **WASAPI (Exclusive)**, and **ASIO**. When **ASIO** is selected, click **ASIO panel** to configure your interface's buffer size and sample rate.
+- **ASIO duplex requirement**: ASIO requires input and output to use the same driver. WASAPI lets you mix separate input and output devices and resamples automatically if their shared-mode rates differ.
+- **Send to OBS**: Windows does not provide a built-in user-mode virtual microphone like PipeWire. Either install a virtual audio cable (such as **VB-Cable** or **VoiceMeeter**), pick its playback side (e.g. `CABLE Input`) in the dropdown beside **Level**, and capture `CABLE Output` in OBS — **or** use OBS's built-in **Application Audio Capture** targeting `Resonance.exe`.
+- **Find input** checks the selected device in WASAPI Shared, WASAPI Exclusive or ASIO. Mute the strings for two seconds, then play repeated notes for six seconds. The check shows the number of audio blocks received and each channel's peak. It writes a diagnostic report to `%LOCALAPPDATA%\cache\Resonance\input-check.txt` without saving audio. For the Scarlett 2i2 4th Gen, choose **Focusrite USB ASIO** for both devices and use **Input 1** or **Input 2** for the guitar. The other two channels are loopback.
+
 ## Scarlett 2i2 4th Gen
+
+On **Windows**, if Find input receives blocks but every channel stays silent, check **Focusrite Control 2 → … → Preferences → Device → Loopback modes**. In **Audio capture** mode, USB inputs 1 and 2 carry the individual analogue inputs. In **Stream** and **Video call**, they carry the loopback mix and channels 3 and 4 are unused. Check the mix before changing an existing streaming setup. See [Focusrite's 2i2 guide](https://userguides.focusrite.com/hc/en-gb/articles/19640363311890-Using-Focusrite-Control-2-with-your-Scarlett-2i2-4th-Gen).
+
+For an independent Windows check, build `cmake --build build --config Release --target Scarlett-Check`. Close Resonance and run `Scarlett-Check.exe`. It opens only the Focusrite Analogue 1 + 2 endpoint using WinMM and writes the levels to `scarlett-check.txt` beside the executable. It does not play or save audio. If the readings rise while you play, compare them with **Find input** in Resonance.
+
+### Linux direct routing
 
 For USB ID `1235:8219`, the connected interface reported four capture channels and two playback channels in `/proc/asound/Gen/stream0`. Its supported rates include 48 kHz. Resonance preselects the Scarlett 2i2 when it recognises the name at launch. The numbered USB channels can carry mixer outputs instead of the matching front jacks. For a guitar in front input 1, turn down your listening volume, click **Set up Guitar 1** and confirm. Resonance automatically selects **Guitar 1** when the route is ready. The available channels depend on your active sound profile. Confirm the input meter responds to the guitar before engaging the effect.
 

@@ -4,8 +4,13 @@
 #include "tuner.h"
 #include <QStringList>
 #include <atomic>
+#include <memory>
 #include <vector>
 #include <array>
+
+#ifdef _WIN32
+class WinAudioBackend;
+#endif
 
 struct Footswitch {
     std::atomic<bool> engaged{false};
@@ -132,30 +137,43 @@ public:
     std::atomic<float> inPeak{0}, outPeak{0};
     std::atomic<bool> lost{false};
     std::atomic<Frames> rate{0};
+    Engine();
     ~Engine();
     QString open();
     QStringList ports(const char *type, unsigned direction);
     QString start(QString source, QString left, QString right, QString midi, QString file={}, bool tuneOnly=false);
     void stop();
-    bool running() const { return active && !lost; }
-    Frames bufferSize() const { return client && !lost ? jack_get_buffer_size(client) : 0; }
+    bool running() const;
+    Frames bufferSize() const;
+    void renderBlock(const float *in, float *outL, float *outR,
+                     float *obsL, float *obsR,
+                     const Event *events, uint32_t eventCount, Frames n);
+#ifdef _WIN32
+    WinAudioBackend &windowsAudio() { return *winBackend; }
+    const WinAudioBackend &windowsAudio() const { return *winBackend; }
+    void stopObs();
+#endif
 private:
-    // The GUI owns and reclaims snapshots. JACK acknowledges a snapshot
+    // The GUI owns and reclaims snapshots. The audio thread acknowledges a snapshot
     // at block start, never locking or freeing its predecessor.
     std::unique_ptr<Chain> owner=std::make_unique<Chain>(starterChain());
     std::vector<std::unique_ptr<Chain>> retired;
     std::atomic<const Chain*> published{owner.get()}, observed{nullptr};
     float lastOutput=0, transitionFrom=0, transition=1;
+#ifdef _WIN32
+    std::unique_ptr<WinAudioBackend> winBackend;
+#else
     Client *client=nullptr;
     Port *input=nullptr, *outL=nullptr, *outR=nullptr, *control=nullptr;
     Port *obsL=nullptr, *obsR=nullptr;
-    std::atomic<bool> sending{false};
     QByteArray obsDestinationL, obsDestinationR;
     bool active=false;
+    int render(Frames);
+#endif
+    std::atomic<bool> sending{false};
     float playback=1, cleanMix=0, audible=1;
     std::vector<float> loop;
     size_t cursor=0;
     Frames loopRate=0;
     QString readLoop(QString path);
-    int render(Frames);
 };

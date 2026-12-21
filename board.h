@@ -31,6 +31,11 @@ private:
     void stopDirectInput();
     ObsSend obs{engine};
     QComboBox *source,*channel,*output,*midi,*target,*boards;
+#ifdef _WIN32
+    QComboBox *audioBackend=nullptr;
+    QPushButton *asioPanel=nullptr;
+    void updateAsioNames();
+#endif
     QCheckBox *apps;
     QLabel *status,*indicator,*mapping;
     QPushButton *mute,*learn,*file,*scan,*findInput,*library,*ember;
