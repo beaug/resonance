@@ -8,6 +8,10 @@ Resonance is a virtual guitar pedalboard for Linux and Windows. Connect an audio
 
 ![A saved four-pedal song board running with simulated audio](board-preview.png)
 
+## Run on Windows
+
+Download **Resonance-Windows-x64.zip** from a [release with Windows support](https://github.com/beaug/resonance/releases). Choose **Extract All**, then open **resonance.exe** in the extracted folder. Keep the DLLs and plugin folders beside the EXE. For ASIO, install your interface manufacturer's Windows driver first. Earlier Linux-only releases do not include this ZIP.
+
 ## Install on Linux
 
 Choose the installer for your distribution from [GitHub Releases](https://github.com/beaug/resonance/releases). The packages target 64-bit Intel and AMD computers with PipeWire. Source archives are for building the app yourself.
@@ -59,6 +63,16 @@ sudo apt install build-essential cmake pkg-config qt6-base-dev libsndfile1-dev p
 For a native JACK session, build with CMake as shown below and launch `./build/resonance` directly.
 
 ## Build and run on Windows (WASAPI & ASIO)
+
+### Build a portable ZIP on GitHub
+
+Open [Actions → Build Windows app](https://github.com/beaug/resonance/actions/workflows/windows.yml), choose **Run workflow**, select the branch and run it. Download **Resonance-Windows-x64.zip** from **Artifacts** on the completed run. Pull requests and pushes to `main` also build and test the ZIP.
+
+To publish the Windows download, create a release from a tag that includes the workflow and Windows sources. Publishing the release starts a fresh build of the tagged commit and attaches the ZIP when the launch check passes. This leaves the Linux assets in place. For a release that locks assets on publication, run the workflow on the tag first and attach the downloaded ZIP to the draft before publishing.
+
+The workflow uses MinGW-w64, Qt 6 and libsndfile from MSYS2 UCRT64. To reproduce it locally, put the UCRT64 `bin` directory first on PATH with the packages listed in [windows.yml](.github/workflows/windows.yml) installed. Run `python packaging/build-windows.py` with Windows Python 3.10 or newer. It extracts the ZIP and runs `resonance.exe --check-install` with only Windows system tools on PATH. This checks Qt startup and SVG rendering without opening audio devices.
+
+### Windows audio support
 
 Windows builds support **WASAPI** (Shared mode using `IAudioClient3` low-latency periods when supported, plus optional Exclusive mode), **ASIO** (loaded directly from installed COM drivers under `HKLM\SOFTWARE\ASIO` — no Steinberg SDK download required), **WinMM MIDI** footswitches, and a secondary loopback output for OBS (e.g. VB-Cable or VoiceMeeter).
 
