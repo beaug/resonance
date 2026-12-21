@@ -3,15 +3,24 @@
 #include "library.h"
 #include "presets.h"
 #include "probe.h"
+#ifdef _WIN32
+#include "audio_win.h"
+#endif
 #include <QtWidgets>
+#include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace {
 const QStringList ampNames={"Clean","Crunch","High Gain","NAM amp…"};
 const QColor mint("#7ee6bc"), ink("#251f1a"), white("#f5f3eb");
 
 QFont face(int size,bool bold=true) {
+#ifdef _WIN32
+    QFont f("Segoe UI");
+#else
     QFont f("Ubuntu");
+#endif
     f.setPixelSize(size);
     f.setWeight(bold ? QFont::Bold : QFont::Normal);
     return f;
@@ -662,6 +671,45 @@ Board::Board(QString directHelper) {
     top->addWidget(mute);
     mute->setMinimumWidth(mute->sizeHint().width());
     auto routing=row(6);
+#ifdef _WIN32
+    audioBackend=combo(routing,"AUDIO");
+    audioBackend->setObjectName("audioBackend");
+    audioBackend->setFixedWidth(155);
+    audioBackend->addItem("WASAPI (Shared)","wasapi-shared");
+    audioBackend->addItem("WASAPI (Exclusive)","wasapi-exclusive");
+    audioBackend->addItem("ASIO","asio");
+    {
+        auto &win=engine.windowsAudio();
+        const QString cur=win.mode()==WinAudioMode::Asio?"asio"
+            :(win.wasapiExclusive()?"wasapi-exclusive":"wasapi-shared");
+        audioBackend->setCurrentIndex(std::max(0,audioBackend->findData(cur)));
+    }
+    asioPanel=new QPushButton("ASIO panel");
+    asioPanel->setObjectName("asioPanel");
+    asioPanel->setToolTip("Open the selected ASIO driver's control panel");
+    asioPanel->setVisible(engine.windowsAudio().mode()==WinAudioMode::Asio);
+    routing->addWidget(asioPanel,0,Qt::AlignBottom);
+    connect(asioPanel,&QPushButton::clicked,this,[this] {
+        const auto ports=source->currentData().toStringList();
+        const QString drv=ports.value(0).section(':',0,0);
+        if(!engine.windowsAudio().openAsioControlPanel(drv))
+            error="Could not open an ASIO control panel. Select an ASIO driver first.";
+        updateState();
+    });
+    connect(audioBackend,&QComboBox::currentIndexChanged,this,[this] {
+        const QString sel=audioBackend->currentData().toString();
+        auto &win=engine.windowsAudio();
+        engine.stop();
+        if(sel=="asio") {
+            win.setMode(WinAudioMode::Asio);
+        } else {
+            win.setMode(WinAudioMode::Wasapi);
+            win.setWasapiExclusive(sel=="wasapi-exclusive");
+        }
+        if(asioPanel) asioPanel->setVisible(sel=="asio");
+        refresh();
+    });
+#endif
     source=combo(routing,"INPUT DEVICE");
     channel=combo(routing,"CHANNEL");
     channel->setFixedWidth(110);
@@ -674,6 +722,10 @@ Board::Board(QString directHelper) {
     routing->addWidget(apps,0,Qt::AlignBottom);
     apps->setFixedHeight(36);
     apps->setChecked(QSettings("Resonance","Pedalboard").value("routing/showApps",false).toBool());
+#ifdef _WIN32
+    apps->setChecked(false);
+    apps->hide();
+#endif
     connect(apps,&QCheckBox::toggled,this,[this](bool show) {
         QSettings("Resonance","Pedalboard").setValue("routing/showApps",show);
         refresh();
@@ -1074,6 +1126,10 @@ void Board::updateState() {
     findInput->setEnabled(!checking && !tuning && !engine.lost && channel->count()>0);
     channel->setEnabled(channel->count()>1 || (channel->count() && channel->currentIndex()<0));
     source->setEnabled(!tuning);
+#ifdef _WIN32
+    if(audioBackend) audioBackend->setEnabled(!tuning);
+    if(asioPanel) asioPanel->setEnabled(!tuning);
+#endif
     midi->setEnabled(!tuning);
     apps->setEnabled(!tuning);
     bool hasNam=false;
@@ -1134,19 +1190,26 @@ void Board::checkInputs() {
     auto probe=std::make_unique<InputProbe>();
     QDir().mkpath(Storage::diagnostics());
     QFile log(Storage::diagnostics()+"/input-check.txt");
-    log.open(QIODevice::WriteOnly|QIODevice::Truncate|QIODevice::Text);
+    if(!log.open(QIODevice::WriteOnly|QIODevice::Truncate|QIODevice::Text))
+        qWarning()<<log.errorString();
     auto report=[&](const QString &line) {
         if(log.isOpen()) { log.write(line.toUtf8()+"\n"); log.flush(); }
         qInfo().noquote()<<line;
     };
     report(QDateTime::currentDateTime().toString(Qt::ISODate)+"  "+source->currentText());
+#ifdef _WIN32
+    report(audioBackend->currentText()+"  /  "+channel->currentText()+"  /  "+output->currentText());
+#endif
     for(int i=0;i<ports.size();++i) report(QString("Input %1 = %2").arg(i+1).arg(ports[i]));
     auto failure=probe->start(ports);
     if(!failure.isEmpty()) {
         report(failure);
-        error=failure;
+        QMessageBox::warning(this,"Find input",failure);
         return;
     }
+#ifdef _WIN32
+    updateAsioNames();
+#endif
     QDialog dialog(this);
     dialog.setWindowTitle("Find input");
     dialog.setStyleSheet("QDialog {background:#202426;}");
@@ -1156,8 +1219,11 @@ void Board::checkInputs() {
     layout->setSpacing(14);
     auto instruction=new QLabel("Mute the strings for 2 seconds…");
     instruction->setFont(face(19));
+    instruction->setWordWrap(true);
     layout->addWidget(instruction);
     layout->addWidget(new QLabel("Input check only  •  No audio playback or recording"));
+    auto streamStatus=new QLabel("Waiting for audio…");
+    layout->addWidget(streamStatus);
     auto grid=new QGridLayout;
     layout->addLayout(grid);
     QList<QProgressBar*> bars;
@@ -1165,6 +1231,8 @@ void Board::checkInputs() {
     std::vector<Reading> readings(ports.size());
     for(int i=0;i<ports.size();++i) {
         auto name=new QLabel(channel->itemText(i));
+        name->setTextFormat(Qt::PlainText);
+        report(QString("Channel %1  %2").arg(i+1).arg(channel->itemText(i)));
         name->setToolTip(ports[i]);
         grid->addWidget(name,i,0);
         auto meter=new QProgressBar;
@@ -1200,20 +1268,29 @@ void Board::checkInputs() {
             values[i]->setText(decibels(peak));
             levels<<decibels(peak);
         }
-        if(tick%5==0) report(QString("%1 s  %2  %3").arg(tick/10.0,0,'f',1)
-                              .arg(play?"play":"quiet",levels.join(" | ")));
+        if(tick%5==0) {
+            const auto blocks=probe->callbacks();
+            streamStatus->setText(blocks ? QString("%1 audio blocks received").arg(blocks)
+                                         : "Waiting for audio buffers…");
+            report(QString("%1 s  %2  %3  (%4 blocks)").arg(tick/10.0,0,'f',1)
+                   .arg(play?"play":"quiet",levels.join(" | ")).arg(blocks));
+        }
         if(tick==20) beforePlay=probe->callbacks();
         if(tick>=20) instruction->setText(QString("Play repeated notes now  •  %1 s").arg((89-tick)/10));
         if(tick<80 && !probe->disconnected()) return;
         timer.stop();
         int best=strongestInput(readings);
         QString result;
-        if(probe->disconnected()) result="Audio server disconnected. Refresh and retry.";
-        else if(probe->callbacks()==beforePlay) result="No audio received from the server. Check routing.";
+        if(probe->disconnected()) result="Input stream stopped. Refresh and retry.";
+        else if(probe->callbacks()==beforePlay) result="No audio buffers arrived while playing. Check the device and driver.";
+#ifdef _WIN32
+        else if(best>=0 && AsioBackend::inputName(ports[best]).contains("loopback",Qt::CaseInsensitive))
+            result="Loopback was strongest. Select the guitar jack manually to avoid feedback.";
+#endif
         else if(std::all_of(readings.begin(),readings.end(),[](const Reading &r){
             return r.playing==0 && r.quiet==0;
         })) {
-            result="All channels silent. Check input mute and routing.";
+            result="Audio buffers arrived, but every channel was silent. Check input mute and routing.";
             if(guitarChannel()>=0 && directAction && !directInput) {
                 result="All inputs were silent. Plugged into the Scarlett’s front input 1?\n"
                        "Set up Guitar 1 to route that jack directly to Resonance.";

@@ -1,16 +1,24 @@
 #include "devices.h"
+#ifdef _WIN32
+#include "audio_win.h"
+#endif
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QRegularExpression>
 #include <algorithm>
+#include <climits>
 
 DeviceNames DeviceNames::read() {
+#ifdef _WIN32
+    return WinAudioBackend::deviceNames();
+#else
     QProcess dump;
     dump.start("pw-dump", {"--no-colors"});
     if (!dump.waitForFinished(1200) || dump.exitCode()!=0) return {};
     return parse(dump.readAllStandardOutput());
+#endif
 }
 
 DeviceNames DeviceNames::parse(const QByteArray &json) {

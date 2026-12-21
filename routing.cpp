@@ -1,5 +1,8 @@
 #include "board.h"
 #include "devices.h"
+#ifdef _WIN32
+#include "audio_win.h"
+#endif
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -20,6 +23,13 @@ QString channelKey(const QStringList &ports,bool directInput) {
                       clientName(ports).contains("Scarlett",Qt::CaseInsensitive);
     return "routing/channels/"+QString(clientName(ports).toUtf8().toHex())+(direct?"-direct":"");
 }
+QString deviceKey(bool input) {
+#ifdef _WIN32
+    if(configuredWinAudioMode()==WinAudioMode::Asio)
+        return input?"routing/asio/input":"routing/asio/output";
+#endif
+    return input?"routing/input":"routing/output";
+}
 }
 
 Board::~Board() {
@@ -39,6 +49,11 @@ void Board::stopDirectInput() {
 }
 
 void Board::setupDirectInput(QMenu *menu,QString script) {
+#ifdef _WIN32
+    Q_UNUSED(menu);
+    Q_UNUSED(script);
+    return;
+#else
     if(script.isEmpty()) script=QCoreApplication::applicationDirPath()+"/check-scarlett.py";
     if(!QFileInfo::exists(script)) return;
     auto action=menu->addAction("Scarlett 2i2 Gen 4 direct input");
@@ -104,12 +119,13 @@ void Board::setupDirectInput(QMenu *menu,QString script) {
         apply(false);
     });
     if(QSettings("Resonance","Pedalboard").value("routing/directInput",false).toBool()) apply(true);
+#endif
 }
 
 void Board::rememberDevice(QComboBox *box) {
     if(box->currentData().toString()=="loop") return;
     QSettings settings("Resonance","Pedalboard");
-    settings.setValue(box==source?"routing/input":"routing/output",clientName(box->currentData().toStringList()));
+    settings.setValue(deviceKey(box==source),clientName(box->currentData().toStringList()));
 }
 
 void Board::rememberChannel() {
@@ -160,8 +176,8 @@ void Board::scanDevices(bool force) {
             box->setToolTip(box->currentText());
             if(selected && !wanted.isValid()) rememberDevice(box);
         };
-        fill(source,inputs,Output,names.inputs,"routing/input","Select input");
-        fill(output,outputs,Input,names.outputs,"routing/output","Select output");
+        fill(source,inputs,Output,names.inputs,deviceKey(true),"Select input");
+        fill(output,outputs,Input,names.outputs,deviceKey(false),"Select output");
         if(!clip.isEmpty()) {
             source->addItem("Loop • "+QFileInfo(clip).fileName(),"loop");
             if(wasLoop) source->setCurrentIndex(source->count()-1);
@@ -195,6 +211,20 @@ int Board::guitarChannel() const {
     return -1;
 }
 
+#ifdef _WIN32
+void Board::updateAsioNames() {
+    if(engine.windowsAudio().mode()!=WinAudioMode::Asio) return;
+    for(int i=0;i<channel->count();++i) {
+        const auto port=channel->itemData(i).toString();
+        const auto label=AsioBackend::inputName(port);
+        if(label.isEmpty()) continue;
+        channel->setItemText(i,label);
+        channel->setItemData(i,label+"  /  "+port,Qt::ToolTipRole);
+    }
+    channel->setToolTip(channel->currentText());
+}
+#endif
+
 void Board::updateChannels() {
     QSignalBlocker blocker(channel);
     channel->clear();
@@ -215,6 +245,9 @@ void Board::updateChannels() {
     channel->setCurrentIndex(selected);
     channel->setPlaceholderText("Select");
     channel->setToolTip(channel->currentText());
+#ifdef _WIN32
+    updateAsioNames();
+#endif
 }
 
 void Board::applyRoute() {
@@ -247,6 +280,9 @@ void Board::applyRoute() {
             routeError=engine.start(next.input,next.left,next.right,next.midi,next.file);
         }
         activeRoute=next;
+#ifdef _WIN32
+        updateAsioNames();
+#endif
         obs.route();
     }
     updateState();

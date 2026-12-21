@@ -1,5 +1,8 @@
 #include "obssend.h"
 #include "engine.h"
+#ifdef _WIN32
+#include "audio_win.h"
+#endif
 #include <QtWidgets>
 #include <cmath>
 
@@ -43,6 +46,23 @@ ObsSend::ObsSend(Engine &engineRef):engine(engineRef) {
     auto db=new QLabel;
     db->setFixedWidth(60);
     row->addWidget(db);
+#ifdef _WIN32
+    deviceBox=new QComboBox;
+    deviceBox->setObjectName("obsDevice");
+    deviceBox->setAccessibleName("OBS loopback output device");
+    deviceBox->setMinimumWidth(190);
+    deviceBox->setMaximumWidth(280);
+    deviceBox->setToolTip("Select a virtual audio cable (e.g. VB-Cable CABLE Input) or secondary output for OBS.");
+    row->addWidget(deviceBox);
+    populateWinDevices();
+    connect(deviceBox,&QComboBox::currentIndexChanged,this,[this] {
+        QSettings("Resonance","Pedalboard").setValue("obs/outputDevice",deviceBox->currentData().toString());
+        if(toggle->isChecked()) {
+            engine.stopObs();
+            route();
+        }
+    });
+#endif
     status=new QLabel;
     status->setObjectName("obsStatus");
     status->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
@@ -55,6 +75,18 @@ ObsSend::ObsSend(Engine &engineRef):engine(engineRef) {
     help->setToolTip(help->accessibleName());
     row->addWidget(help);
     connect(help,&QPushButton::clicked,this,[this] {
+#ifdef _WIN32
+        QMessageBox::information(this,"Record your pedalboard in OBS (Windows)",
+            "Option 1 — Virtual Audio Cable (VB-Cable / VoiceMeeter):\n"
+            "1. Install a virtual cable such as VB-Cable (vb-audio.com).\n"
+            "2. Pick its playback side (e.g. CABLE Input) in the dropdown beside Level "
+            "and switch Send to OBS on.\n"
+            "3. In OBS, add Audio Input Capture and choose CABLE Output.\n\n"
+            "Option 2 — No extra driver (Windows 10/11):\n"
+            "In OBS, add Application Audio Capture and choose Resonance.exe directly.\n\n"
+            "Output controls both your speakers and OBS. Leave Level at 0 dB to match Output, "
+            "or adjust it for OBS only.");
+#else
         QMessageBox::information(this,"Record your pedalboard in OBS",
             "1. Choose your devices and turn on Send to OBS. Play a few notes "
             "and check the small meter beside the button.\n\n"
@@ -66,6 +98,7 @@ ObsSend::ObsSend(Engine &engineRef):engine(engineRef) {
             "off to mute just the recording.\n\n"
             "Hearing the guitar twice? Leave audio monitoring off in OBS "
             "and mute Desktop Audio if it also captures the guitar.");
+#endif
     });
     QSettings settings("Resonance","Pedalboard");
     level->setValue(settings.value("obsDb",0).toInt());
@@ -106,6 +139,9 @@ ObsSend::~ObsSend() {
 
 void ObsSend::stopBridge() {
     reconnect.stop();
+#ifdef _WIN32
+    engine.stopObs();
+#else
     engine.muteObs();
     QSignalBlocker block(bridge);
     if(bridge.state()!=QProcess::NotRunning) {
@@ -115,11 +151,46 @@ void ObsSend::stopBridge() {
             bridge.waitForFinished(300);
         }
     }
+#endif
 }
+
+#ifdef _WIN32
+void ObsSend::populateWinDevices() {
+    if(!deviceBox) return;
+    QSignalBlocker block(deviceBox);
+    const QString wanted=QSettings("Resonance","Pedalboard").value("obs/outputDevice").toString();
+    deviceBox->clear();
+    deviceBox->addItem("Select loopback output",QString());
+    const auto devices=WinAudioBackend::obsOutputDevices();
+    int selected=0;
+    for(const auto &d:devices) {
+        const QString label=d.virtualCable?("★ "+d.name):d.name;
+        deviceBox->addItem(label,d.id);
+        if(!wanted.isEmpty() && d.id==wanted) selected=deviceBox->count()-1;
+        else if(wanted.isEmpty() && selected==0 && d.virtualCable) selected=deviceBox->count()-1;
+    }
+    deviceBox->setCurrentIndex(selected);
+    deviceBox->setToolTip(deviceBox->currentText());
+}
+#endif
 
 void ObsSend::setSending(bool on) {
     level->setEnabled(on);
     QSettings("Resonance","Pedalboard").setValue("sendObs",on);
+#ifdef _WIN32
+    if(!on) {
+        reconnect.stop();
+        engine.muteObs();
+        meter->setValue(0);
+        status->setText("Select a virtual cable (e.g. VB-Cable) or use OBS App Audio Capture");
+        return;
+    }
+    populateWinDevices();
+    attempts=0;
+    reconnect.start(250);
+    route();
+    return;
+#else
     if(!on) {
         // OBS can stay attached to a removed source even after a new one
         // appears with the same name. Keep this one alive and feed it zeros.
@@ -153,6 +224,7 @@ void ObsSend::setSending(bool on) {
     bridge.setProcessEnvironment(env);
     bridge.setProcessChannelMode(QProcess::ForwardedChannels);
     bridge.start("pw-loopback",{"-c","2","-m","[ FL FR ]","-i",capture,"-o",source});
+#endif
 }
 
 void ObsSend::fail(const QString &message) {
@@ -162,6 +234,27 @@ void ObsSend::fail(const QString &message) {
 }
 
 void ObsSend::route() {
+#ifdef _WIN32
+    if(!toggle->isChecked()) return;
+    const QString dev=deviceBox?deviceBox->currentData().toString():QString();
+    if(dev.isEmpty()) {
+        engine.muteObs();
+        status->setText("Pick a virtual cable (e.g. VB-Cable) or click ?");
+        return;
+    }
+    if(!engine.running() || engine.tuning) {
+        engine.muteObs();
+        status->setText(engine.tuning?"Tuning · OBS send muted":"Waiting for audio devices…");
+    } else if(engine.routeObs(dev)) {
+        if(engine.muted) status->setText("Master Mute · OBS send muted");
+        else if(engine.outputGain.db==Gain::mute) status->setText("Output muted · Raise Output to send to OBS");
+        else if(engine.obsGain.db==Gain::mute) status->setText("OBS muted · Raise Level to send to OBS");
+        else status->setText("Sending → "+deviceBox->currentText().remove("★ "));
+    } else {
+        status->setText("Couldn’t open OBS loopback output. Click ? for options.");
+    }
+    reconnect.setInterval(500);
+#else
     if(!toggle->isChecked() || bridge.state()!=QProcess::Running) return;
     if(!engine.running() || engine.tuning) {
         engine.muteObs();
@@ -181,4 +274,5 @@ void ObsSend::route() {
         }
     }
     reconnect.setInterval(attempts?200:500);
+#endif
 }

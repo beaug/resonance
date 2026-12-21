@@ -1,5 +1,6 @@
 #pragma once
-// Small subset of the Linux JACK 1/2 C ABI for runtime-only installations.
+// Shared audio/MIDI port constants and, on Unix, the small subset of the
+// Linux JACK 1/2 C ABI used for runtime-only installations.
 #include <cstdint>
 #include <cstddef>
 using Frames = uint32_t;
@@ -8,6 +9,7 @@ struct Port;
 struct Event { Frames time; size_t size; unsigned char *buffer; };
 constexpr unsigned Input=1, Output=2, Physical=4, NoStartServer=1;
 constexpr char Audio[]="32 bit float mono audio", Midi[]="8 bit raw midi";
+#ifndef _WIN32
 extern "C" {
 Client *jack_client_open(const char*,unsigned,unsigned*,...);
 int jack_client_close(Client*);
@@ -30,3 +32,4 @@ void *jack_port_get_buffer(Port*,Frames);
 uint32_t jack_midi_get_event_count(void*);
 int jack_midi_event_get(Event*,void*,uint32_t);
 }
+#endif

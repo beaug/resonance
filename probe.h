@@ -5,8 +5,15 @@
 #include <memory>
 #include <vector>
 
+#ifdef _WIN32
+class WinInputProbe;
+#endif
+
 // Temporary input-only client. The callback publishes peaks, never samples.
 class InputProbe {
+#ifdef _WIN32
+    std::unique_ptr<WinInputProbe> winProbe;
+#else
     struct Meter {
         Port *port=nullptr;
         std::atomic<float> peak{0};
@@ -17,12 +24,13 @@ class InputProbe {
     std::atomic<bool> lost{false};
     std::atomic<unsigned> blocks{0};
     int process(Frames n);
+#endif
 public:
     ~InputProbe();
     QString start(const QStringList &sources);
-    float takePeak(int index) { return meters[index].peak.exchange(0); }
-    bool disconnected() const { return lost; }
-    unsigned callbacks() const { return blocks; }
+    float takePeak(int index);
+    bool disconnected() const;
+    unsigned callbacks() const;
 };
 
 struct Reading {
